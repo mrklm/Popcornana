@@ -164,6 +164,11 @@ class SubtitleSelectionTests(unittest.TestCase):
         self.select(['Film.fr.srt', 'Film.fr.ass'], expected='Film.fr.ass')
         self.select(['A.srt', 'a.srt'], expected='A.srt')
 
+    def test_macos_ghost_files_are_ignored(self):
+        self.select(['._Film.srt', 'Film.srt'], 'Film.srt')
+        self.select(['._Film.fr.srt', 'Film.en.srt'], 'Film.en.srt')
+        self.select(['._Film.srt'])
+
     def test_no_subtitle(self):
         self.select([])
         self.select(['Film.mp4', 'Film.fr.txt'])

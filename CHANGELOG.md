@@ -4,6 +4,14 @@ Toutes les modifications notables de Popcornana sont documentées ici.
 
 Le projet suit une logique de versionnement sémantique: `MAJEUR.MINEUR.CORRECTIF`.
 
+## [1.0.82] - 2027-01-01
+
+- Médiathèque : champ de recherche par titre (Ctrl+F), qui filtre la grille pendant la frappe sans tenir compte des accents, des majuscules ni de la ponctuation.
+- Analyse des sources exécutée en arrière-plan : la fenêtre ne se fige plus, l’avancement est affiché et l’actualisation peut être annulée.
+- Analyse annulée ou dossier illisible (réseau coupé) : aucune entrée n’est retirée de la source concernée.
+- Sous-titres : les fichiers « ._ » créés par macOS ne sont plus choisis à la place des vrais sous-titres, ni proposés dans « Comparer les sources ».
+- Options : le texte des cases à cocher suit la couleur du thème (il était presque invisible avec les thèmes sombres).
+
 ## [1.0.81] - 2026-11-15
 
 - Build Linux : l’image du workflow est figée sur Ubuntu 24.04. Avec `ubuntu-latest` (passé à Ubuntu 26.04), la 1.0.80 embarquait un Python compilé avec des instructions AVX2 et ne démarrait pas sur les processeurs plus anciens (« Instruction non permise »).

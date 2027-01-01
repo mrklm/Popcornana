@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QRect, QSize, QTimer, Qt
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QFont, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -50,6 +50,8 @@ from app.tmdb.client import TmdbClient, apply_tmdb_result
 from app.utils.paths import DATA_DIR, POSTERS_DIR, ensure_data_dirs, resource_path
 from app.utils.folder_metadata import folder_cover, read_folder_description, write_folder_cover, write_folder_description
 from app.utils.player import PLAYER_LABELS, get_available_players, open_media
+from app.utils.background import run_in_background
+from app.utils.text_search import matches_search, search_words
 from app.utils.safe_files import atomic_write, atomic_copy
 from app.utils.cache_cleanup import unused_images, remove_unused_images
 from app.utils import source_compare
@@ -181,6 +183,8 @@ class MainWindow(QMainWindow):
         self.current_series_title: str | None = None
         self.current_movie_folder_path: str | None = None
         self.library_zoom = 100
+        self._scanning = False
+        self._search_before_folder = ""
         self._maximized_before_fullscreen = False
         self.remote = RemoteBindings({
             "menu": self.open_current_context_menu,
@@ -229,6 +233,19 @@ class MainWindow(QMainWindow):
         fullscreen_shortcut = QShortcut(QKeySequence("F11"), self)
         fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
 
+        self.search_field = QLineEdit()
+        self.search_field.setObjectName("librarySearch")
+        self.search_field.setPlaceholderText("Rechercher un titre…")
+        self.search_clear_action = self.search_field.addAction(QIcon(), QLineEdit.TrailingPosition)
+        self.search_clear_action.setToolTip("Effacer la recherche")
+        self.search_clear_action.setVisible(False)
+        self.search_clear_action.triggered.connect(self.search_field.clear)
+        self.search_field.textChanged.connect(lambda text: self.search_clear_action.setVisible(bool(text)))
+        self.search_field.setFixedWidth(280)
+        self.search_field.setToolTip("Ctrl+F : rechercher ; Entrée : aller aux résultats ; Échap : effacer")
+        self.search_field.textChanged.connect(self.apply_library_search)
+        self.search_field.installEventFilter(self)
+
         self.grid = QListWidget()
         self.grid.setObjectName("libraryGrid")
         self.grid.setViewMode(QListWidget.IconMode)
@@ -263,6 +280,7 @@ class MainWindow(QMainWindow):
         library_header_layout.addWidget(self.back_button)
         library_header_layout.addWidget(self.library_context_label)
         library_header_layout.addStretch()
+        library_header_layout.addWidget(self.search_field)
 
         self.poster_label = QLabel()
         self.poster_label.setObjectName("posterLabel")
@@ -351,6 +369,9 @@ class MainWindow(QMainWindow):
             shortcut = QShortcut(QKeySequence(keys), general_tab)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda step=step: self.change_library_zoom(step))
+        search_shortcut = QShortcut(QKeySequence("Ctrl+F"), general_tab)
+        search_shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        search_shortcut.activated.connect(self.focus_library_search)
         self.tabs.addTab(general_tab, "Général")
         for keys in (Qt.Key_Back, Qt.Key_Escape):
             shortcut = QShortcut(QKeySequence(keys), general_tab)
@@ -805,6 +826,13 @@ class MainWindow(QMainWindow):
             self.showFullScreen()
 
     def eventFilter(self, watched, event) -> bool:
+        if (
+            watched is self.search_field and event.type() == QEvent.KeyPress
+            and event.key() in (*VALIDATE_KEYS, Qt.Key_Down)
+        ):
+            if not event.isAutoRepeat() and not self.grid.isRowHidden(max(0, self.grid.currentRow())):
+                self.grid.setFocus()
+            return True
         if watched is self.grid and event.type() == QEvent.KeyPress and event.key() in VALIDATE_KEYS:
             # Sous macOS, Qt n'émet pas itemActivated sur Entrée : on active l'élément nous-mêmes.
             item = self.grid.currentItem()
@@ -955,6 +983,12 @@ class MainWindow(QMainWindow):
     def apply_theme(self, theme_name: str) -> None:
         theme = THEMES[theme_name]
         self.setStyleSheet(build_stylesheet(theme))
+        self.search_clear_action.setIcon(cross_icon(theme["FIELD_FG"]))
+        for checkbox in (self.auto_fullscreen_checkbox, self.show_details_checkbox):
+            # Par la palette et non par la feuille de style, qui recolorerait aussi la coche.
+            palette = checkbox.palette()
+            palette.setColor(QPalette.WindowText, QColor(theme["FG"]))
+            checkbox.setPalette(palette)
         self.poster_label.setStyleSheet(
             f"background: {theme['FIELD']}; color: {theme['FIELD_FG']}; border: 1px solid {theme['PANEL']};"
         )
@@ -969,7 +1003,7 @@ class MainWindow(QMainWindow):
         self.update_sources_label()
         self.refresh_current_folder()
 
-    def refresh_current_folder(self, *, interactive: bool = True) -> None:
+    def refresh_current_folder(self, *, interactive: bool = True, progress: StartupDialog | None = None) -> None:
         sources = self.repository.list_media_sources()
         if not sources:
             if interactive:
@@ -984,34 +1018,71 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, "Popcornana", "Aucune source n'est disponible pour le moment.")
             return
 
+        if self._scanning:
+            return
         self.folder_categories = self.repository.list_folder_categories()
+        dialog = None
+        if progress is None:
+            theme_name = self.repository.get_setting("theme") or DEFAULT_THEME
+            dialog = progress = StartupDialog(THEMES.get(theme_name, THEMES[DEFAULT_THEME]), self, cancellable=True)
+            dialog.show_centered_over_parent()
+        self._scanning = True
+        try:
+            message = run_in_background(
+                lambda report, should_stop: self._scan_sources(available_roots, report, should_stop),
+                progress.set_status, progress.is_cancel_requested,
+            )
+        finally:
+            self._scanning = False
+            if dialog is not None:
+                dialog.close()
+        self.refresh_library()
+        self.update_sources_label()
+        self.statusBar().showMessage(message)
+
+    def _scan_sources(self, available_roots: list[Path], report, should_stop) -> str:
+        """Analyse les sources hors du fil de l'interface : ne toucher ici à aucun élément graphique."""
+        cancelled_message = "Analyse annulée : aucune vidéo n’a été retirée de la médiathèque."
         before_paths = {str(item.filepath) for item in self.repository.list_media()}
         scanned_count = 0
         imported_portable = 0
         removed = 0
+        unreadable = 0
         for root in available_roots:
-            scanned = scan_videos(root, self.folder_categories)
-            for item in scanned:
+            errors: list[OSError] = []
+            scanned = scan_videos(
+                root, self.folder_categories,
+                lambda count: report(f"{count} vidéo(s) trouvée(s)"), should_stop, errors,
+            )
+            for index, item in enumerate(scanned, start=1):
+                if should_stop():
+                    return cancelled_message
+                report(f"lecture des fiches : {index}/{len(scanned)}")
                 if import_portable_metadata(item):
                     imported_portable += 1
                 self.repository.upsert_media(item, force_identity=item.category_forced)
+            if should_stop():
+                return cancelled_message
             scanned_paths = {str(item.filepath) for item in scanned}
             scanned_count += len(scanned)
+            if errors:
+                # Lecture incomplète (réseau coupé, par exemple) : ne rien retirer de cette source.
+                unreadable += len(errors)
+                continue
             removed += self.repository.delete_missing_media(root)
             removed += self.repository.delete_media_not_in_scan(root, scanned_paths)
         removed += self.repository.delete_ignored_media()
         after_paths = {str(item.filepath) for item in self.repository.list_media()}
         added = len(after_paths - before_paths)
-        self.refresh_library()
-        self.update_sources_label()
 
         message = f"{scanned_count} média(s) scanné(s), {added} ajouté(s)"
         if imported_portable:
             message += f", {imported_portable} fiche(s) portable(s) lue(s)"
         if removed:
             message += f", {removed} retiré(s)"
-        message += "."
-        self.statusBar().showMessage(message)
+        if unreadable:
+            message += f", {unreadable} dossier(s) illisible(s)"
+        return message + "."
 
     def update_sources_label(self) -> None:
         sources = self.repository.list_media_sources()
@@ -1406,6 +1477,61 @@ class MainWindow(QMainWindow):
             self.grid.setCurrentRow(first_media_row)
         else:
             self._show_empty_details()
+        if self.search_field.text():
+            self.apply_library_search()
+
+    def focus_library_search(self) -> None:
+        self.search_field.setFocus()
+        self.search_field.selectAll()
+
+    def apply_library_search(self, _text: str | None = None) -> None:
+        """Masque les fiches qui ne correspondent pas à la recherche, sans relire la médiathèque."""
+        words = search_words(self.search_field.text())
+        header_row: int | None = None
+        found = 0
+        first_row: int | None = None
+        for row, entry in enumerate(self.entries):
+            if entry.kind == "header":
+                header_row = row
+                self.grid.setRowHidden(row, bool(words))
+                continue
+            visible = not words or matches_search(words, search_candidates(entry))
+            self.grid.setRowHidden(row, not visible)
+            if visible:
+                found += 1
+                if header_row is not None:
+                    self.grid.setRowHidden(header_row, False)
+                if first_row is None:
+                    first_row = row
+        self._refresh_grid_layout()
+        if first_row is None:
+            if words:
+                self.grid.setCurrentRow(-1)
+                self._show_empty_details()
+                self.title_label.setText("Aucun résultat")
+                self.overview_label.setText("Aucun titre ne correspond à cette recherche.")
+        elif words or self.grid.currentRow() < 0:
+            self.grid.setCurrentRow(first_row)
+            self.select_item(first_row)
+        current = self.grid.currentItem()
+        if current is not None:
+            self.grid.scrollToItem(current)
+        if words:
+            self.statusBar().showMessage(f"{found} résultat(s) pour « {self.search_field.text().strip()} ».")
+        else:
+            self.show_media_count_status()
+
+    def _set_search_text(self, text: str) -> None:
+        """Change le texte cherché sans filtrer tout de suite : la grille va être reconstruite."""
+        self.search_field.blockSignals(True)
+        self.search_field.setText(text)
+        self.search_field.blockSignals(False)
+        self.search_clear_action.setVisible(bool(text))
+
+    def _remember_search(self) -> None:
+        if not (self.current_series_title or self.current_movie_folder_path):
+            self._search_before_folder = self.search_field.text()
+        self._set_search_text("")
 
     def _header_item_width(self) -> int:
         return max(1, self.grid.viewport().width() - 2 * self.grid.spacing())
@@ -1563,6 +1689,7 @@ class MainWindow(QMainWindow):
         menu.exec(self.grid.mapToGlobal(position))
 
     def open_series_folder(self, title: str) -> None:
+        self._remember_search()
         self.current_series_title = title
         self.current_movie_folder_path = None
         self.refresh_library()
@@ -1570,6 +1697,7 @@ class MainWindow(QMainWindow):
     def open_movie_folder(self, entry: LibraryEntry) -> None:
         if not entry.folder_path:
             return
+        self._remember_search()
         self.current_movie_folder_path = entry.folder_path
         self.current_series_title = None
         self.refresh_library()
@@ -1714,8 +1842,10 @@ class MainWindow(QMainWindow):
 
     def go_library_home(self) -> None:
         self.tabs.setCurrentIndex(0)
+        self._search_before_folder = ""
         if self.current_series_title or self.current_movie_folder_path:
             self.close_library_folder()
+        self.search_field.clear()
         for row, entry in enumerate(self.entries):
             if entry.kind != "header":
                 self.grid.setCurrentRow(row)
@@ -1724,13 +1854,18 @@ class MainWindow(QMainWindow):
         self.grid.setFocus()
 
     def navigate_library_back(self) -> None:
-        if self.current_series_title or self.current_movie_folder_path:
+        in_folder = self.current_series_title or self.current_movie_folder_path
+        if self.search_field.text() and (self.search_field.hasFocus() or not in_folder):
+            self.search_field.clear()
+        elif in_folder:
             self.close_library_folder()
         self.grid.setFocus()
 
     def close_library_folder(self) -> None:
         self.current_series_title = None
         self.current_movie_folder_path = None
+        self._set_search_text(self._search_before_folder)
+        self._search_before_folder = ""
         self.refresh_library()
 
     def _show_empty_details(self) -> None:
@@ -1958,6 +2093,7 @@ class StartupDialog(QDialog):
         super().__init__(parent)
         self.theme = theme
         self.cancel_requested = False
+        self.cancellable = cancellable
         self.setWindowTitle("Popcornana")
         self.setModal(True)
         self.setWindowFlag(Qt.FramelessWindowHint, True)
@@ -1968,7 +2104,7 @@ class StartupDialog(QDialog):
         image_height = 286
         margin = 22
         width = image_width + margin * 2
-        height = image_height + 172
+        height = image_height + (222 if cancellable else 172)
         self.setFixedSize(width, height)
 
         layout = QVBoxLayout(self)
@@ -2021,6 +2157,7 @@ class StartupDialog(QDialog):
 
         if cancellable:
             cancel_button = QPushButton("Annuler")
+            cancel_button.setAutoDefault(False)
             cancel_button.clicked.connect(self.request_cancel)
             layout.addWidget(cancel_button, alignment=Qt.AlignHCenter)
 
@@ -2070,12 +2207,21 @@ class StartupDialog(QDialog):
             self.move(position)
         self.show()
 
+    def keyPressEvent(self, event) -> None:
+        # Échap fermerait la fenêtre alors que le travail continue : il demande l'annulation quand elle est possible.
+        if event.key() in (Qt.Key_Escape, Qt.Key_Back):
+            if self.cancellable:
+                self.request_cancel()
+            return
+        super().keyPressEvent(event)
+
     def set_status(self, message: str) -> None:
-        self.status_label.setText(message)
+        if not self.cancel_requested:
+            self.status_label.setText(message)
 
     def request_cancel(self) -> None:
+        self.status_label.setText("annulation demandée...")
         self.cancel_requested = True
-        self.set_status("annulation demandée...")
 
     def is_cancel_requested(self) -> bool:
         return self.cancel_requested
@@ -3258,6 +3404,7 @@ def build_help_html() -> str:
     <h2>Affichage et navigation</h2>
     <ul>
         <li>Au démarrage, la bibliothèque est actualisée automatiquement et le focus est placé sur les films : les flèches permettent de naviguer directement dans la grille.</li>
+        <li><b>Rechercher un titre…</b> (ou <b>Ctrl+F</b>) filtre la grille pendant la frappe, sans tenir compte des accents ni des majuscules. <b>Entrée</b> passe aux résultats, <b>Échap</b> ou <b>Retour</b> efface la recherche.</li>
         <li>Faites glisser la séparation verticale pour ajuster la largeur de la grille et du panneau de droite.</li>
         <li><b>Ctrl + / Ctrl −</b> ou les boutons <b>Zoom + / Zoom −</b> de la télécommande règlent la taille des affiches, de 50 % à 200 %. Les titres de section restent au-dessus des fiches.</li>
         <li><b>F11</b> active ou quitte le plein écran. Dans Options, <b>Plein écran automatique à l’ouverture</b> est coché par défaut ; décoché, le programme démarre maximisé. Ce choix est enregistré pour le prochain démarrage.</li>
@@ -3473,6 +3620,29 @@ def build_help_html() -> str:
     """
 
 
+def cross_icon(color: str) -> QIcon:
+    """Croix d'effacement à la couleur du thème : celle de Qt est invisible avec les thèmes sombres."""
+    pixmap = QPixmap(32, 32)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap))
+    painter.drawLine(9, 9, 23, 23)
+    painter.drawLine(23, 9, 9, 23)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def search_candidates(entry: LibraryEntry) -> list[str]:
+    """Textes dans lesquels chercher : titre, titre original, année, et films contenus pour un dossier."""
+    candidates = [entry.title]
+    for item in entry.items:
+        candidates.append(" ".join(str(value) for value in (item.title, item.original_title, item.year) if value))
+        if entry.kind == "episode":
+            candidates.append(item.filepath.stem)
+    return candidates
+
+
 def series_key(title: str) -> str:
     return " ".join(title.casefold().split())
 
@@ -3609,7 +3779,7 @@ def build_stylesheet(theme: dict[str, str]) -> str:
         QComboBox:hover {{
             border-color: {theme["ACCENT"]};
         }}
-        QLineEdit#apiKeyField {{
+        QLineEdit#apiKeyField, QLineEdit#librarySearch {{
             background: {theme["FIELD"]};
             color: {theme["FIELD_FG"]};
             border: 1px solid {theme["PANEL"]};
@@ -3618,7 +3788,8 @@ def build_stylesheet(theme: dict[str, str]) -> str:
             min-height: 24px;
             font-weight: 600;
         }}
-        QLineEdit#apiKeyField:hover, QLineEdit#apiKeyField:focus {{
+        QLineEdit#apiKeyField:hover, QLineEdit#apiKeyField:focus,
+        QLineEdit#librarySearch:hover, QLineEdit#librarySearch:focus {{
             border-color: {theme["ACCENT"]};
         }}
         QTextBrowser#helpText {{
@@ -3717,7 +3888,7 @@ def run() -> None:
         startup.set_status("scan en cours...")
         QApplication.processEvents()
         try:
-            window.refresh_current_folder(interactive=False)
+            window.refresh_current_folder(interactive=False, progress=startup)
             startup.set_status("Bibliothèque actualisée.")
         finally:
             finish_startup()

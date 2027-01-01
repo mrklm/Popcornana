@@ -7,6 +7,8 @@ import subprocess
 import platform
 from pathlib import Path
 
+from app.scanner.name_cleaner import is_ignored_media_artifact
+
 
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".sub", ".vtt")
 
@@ -79,6 +81,8 @@ def find_subtitle(media_path: Path) -> Path | None:
     """
     matches = []
     for candidate in media_path.parent.iterdir():
+        if is_ignored_media_artifact(candidate):
+            continue
         if candidate.suffix.casefold() not in SUBTITLE_EXTENSIONS or not candidate.is_file():
             continue
         # Underscores, punctuation and spaces separate markers; letters and

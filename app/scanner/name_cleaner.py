@@ -59,9 +59,9 @@ def is_ignored_media_artifact(path: Path) -> bool:
 
 def is_video_file(path: Path) -> bool:
     return (
-        path.is_file()
+        path.suffix.lower() in VIDEO_EXTENSIONS
         and not is_ignored_media_artifact(path)
-        and path.suffix.lower() in VIDEO_EXTENSIONS
+        and path.is_file()
     )
 
 

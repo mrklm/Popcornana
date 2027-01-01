@@ -1,21 +1,48 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 
 from app.models.media import MediaItem
 from app.scanner.name_cleaner import clean_title, is_video_file, parent_series_title, parse_media_filename
 
 
-def scan_videos(folder: str | Path, category_overrides: dict[str, str] | None = None) -> list[MediaItem]:
+def find_video_files(
+    root: Path,
+    on_progress: Callable[[int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    errors: list[OSError] | None = None,
+) -> list[Path]:
+    """Vidéos d'un dossier, triées. Les dossiers interdits d'accès sont ignorés ; les autres erreurs vont dans errors."""
+    def on_error(error: OSError) -> None:
+        if errors is not None and not isinstance(error, PermissionError):
+            errors.append(error)
+
+    videos: list[Path] = []
+    for current, _directories, files in os.walk(root, onerror=on_error):
+        if should_stop and should_stop():
+            break
+        videos.extend(path for path in (Path(current) / name for name in files) if is_video_file(path))
+        if on_progress:
+            on_progress(len(videos))
+    return sorted(videos)
+
+
+def scan_videos(
+    folder: str | Path,
+    category_overrides: dict[str, str] | None = None,
+    on_progress: Callable[[int], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    errors: list[OSError] | None = None,
+) -> list[MediaItem]:
     root = Path(folder).expanduser()
     if not root.exists():
         return []
 
     category_overrides = category_overrides or {}
     items: list[MediaItem] = []
-    for path in sorted(root.rglob("*")):
-        if not is_video_file(path):
-            continue
+    for path in find_video_files(root, on_progress, should_stop, errors):
         category, category_folder = category_for_path(root, path, category_overrides)
         if category == "ignore":
             continue

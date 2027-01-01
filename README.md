@@ -1,6 +1,6 @@
 # Popcornana
 
-Version actuelle: **1.0.81**
+Version actuelle: **1.0.82**
 
 Popcornana est une application desktop locale pour organiser une médiathèque de films et séries. Elle scanne un dossier de vidéos, nettoie les noms de fichiers, affiche les médias dans une grille visuelle, récupère des métadonnées depuis OMDb et/ou TMDb, garde les affiches en cache local, puis lance la lecture avec VLC en plein écran quand il est disponible, avec sous-titre détecté automatiquement.
 
@@ -23,6 +23,7 @@ L'application conserve ses données localement: les vidéos restent dans le doss
 - Regroupement des épisodes dans des dossiers de séries pour garder la médiathèque lisible.
 - Regroupement des répertoires de films en dossiers navigables, avec visuel dédié possible.
 - Séparation visuelle des sections `Films` et `Séries`.
+- Recherche par titre dans la médiathèque, sans tenir compte des accents ni des majuscules.
 - Panneau détail avec affiche, titre, durée, note, résumé, chemin du fichier et bouton `Visionner`.
 - Zoom fiche au clic sur le panneau détail, avec texte agrandi, résumé scrollable et bouton `Visionner`.
 - Résumés longs contenus dans des zones scrollables.
@@ -50,6 +51,8 @@ L'interface est divisée en trois onglets.
 
 Affiche la médiathèque sous forme de grille, séparée en sections `Films` et `Séries`. Les séries apparaissent comme des dossiers ouvrables, puis leurs épisodes sont listés à l'intérieur. Les dossiers de films apparaissent comme des dossiers navigables sans modifier les fiches des films contenus.
 
+Le champ `Rechercher un titre…` (ou `Ctrl+F`) filtre la grille pendant la frappe : titre, titre original, année, et films contenus dans les dossiers de films. `Entrée` passe aux résultats, `Échap` ou `Retour` efface la recherche. Dans une série ou un dossier ouvert, la recherche porte sur son contenu.
+
 La sélection d'un média met à jour le panneau de droite avec les détails et le bouton `Visionner`. Un clic sur ce panneau ouvre le zoom fiche, plus lisible, avec résumé scrollable et bouton de lecture.
 
 Un clic droit sur un film ou un épisode permet de lancer une recherche TMDb, une recherche OMDb ou une saisie manuelle du titre, de l'année, du réalisateur, du résumé et de l'affiche. Un clic droit sur une série permet d'appliquer une affiche, une année, un réalisateur et un résumé général aux épisodes sans changer leurs titres. Un clic droit sur un dossier de films permet de l'ouvrir, de choisir son visuel propre ou de modifier sa description (résumé, biographie, etc.).
@@ -62,7 +65,7 @@ Regroupe les actions et réglages:
 
 - `Ajouter dossier`: ajoute une source à la médiathèque sans remplacer les autres.
 - `Gérer les sources`: affiche les sources connues, permet de retirer celles qui ne doivent plus être suivies et d'autoriser la synchronisation locale.
-- `Actualiser`: analyse les sources disponibles, ajoute les vidéos détectées, lit les fiches portables `Popinfo.txt`/`cover.*` présentes dans les dossiers et retire les entrées dont le fichier n'existe plus dans ces sources.
+- `Actualiser`: analyse les sources disponibles, ajoute les vidéos détectées, lit les fiches portables `Popinfo.txt`/`cover.*` présentes dans les dossiers et retire les entrées dont le fichier n'existe plus dans ces sources. L'avancement est affiché et l'analyse peut être annulée ; si elle est annulée ou si un dossier est illisible (réseau coupé), aucune entrée n'est retirée de la source concernée.
 - `Mettre à jour les fiches`: récupère les métadonnées avec les sources sélectionnées et affiche une fenêtre de progression.
 - `Gérer les catégories`: force un dossier en Auto, Film unique, Dossier de films, Série, Dossier de séries ou Ignorer.
 - `Options avancées`: permet de choisir OMDb, TMDb ou les deux et d'enregistrer les clés API.
@@ -232,9 +235,9 @@ Le workflow est défini dans `.github/workflows/release.yml`. Il peut être lanc
 Exemple de release:
 
 ```bash
-git tag v1.0.81 main
+git tag v1.0.82 main
 git push origin main
-git push origin v1.0.81
+git push origin v1.0.82
 ```
 
 GitHub Actions construit les artefacts des trois systèmes et les ajoute à la release GitHub correspondant au fichier `VERSION`.
@@ -312,6 +315,6 @@ Références : [dépendances Qt sous Linux](https://doc.qt.io/qt-6/linux-require
 
 ## Version
 
-La version actuelle est `1.0.81`.
+La version actuelle est `1.0.82`.
 
 Voir [CHANGELOG.md](CHANGELOG.md) pour le détail de l'état de la release.

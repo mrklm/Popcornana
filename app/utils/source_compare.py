@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from app.scanner.name_cleaner import is_video_file, parse_media_filename
+from app.scanner.name_cleaner import is_ignored_media_artifact, is_video_file, parse_media_filename
 from app.utils.player import SUBTITLE_EXTENSIONS
 
 PORTABLE_INFO_FILENAME = "Popinfo.txt"
@@ -72,7 +72,7 @@ def collect_side(root: Path, video: Path) -> SideFiles:
     subtitles: dict[str, Path] = {}
     cover = None
     popinfo = None
-    candidates = sorted((p for p in video.parent.iterdir() if p.is_file()), key=lambda p: (p.name.casefold(), p.name))
+    candidates = sorted((p for p in video.parent.iterdir() if p.is_file() and not is_ignored_media_artifact(p)), key=lambda p: (p.name.casefold(), p.name))
     for candidate in candidates:
         suffix = candidate.suffix.lower()
         if suffix in SUBTITLE_EXTENSIONS:
