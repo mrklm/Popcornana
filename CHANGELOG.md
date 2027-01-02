@@ -4,6 +4,10 @@ Toutes les modifications notables de Popcornana sont documentées ici.
 
 Le projet suit une logique de versionnement sémantique: `MAJEUR.MINEUR.CORRECTIF`.
 
+## [1.0.84] - 2027-01-02
+
+- Analyse : les vidéos `.flv`, `.mpg` et `.ogm` sont prises en charge.
+
 ## [1.0.83] - 2027-01-02
 
 - macOS : Popcornana ouverte n’interrompt plus l’extinction, le redémarrage ni la fermeture de session.

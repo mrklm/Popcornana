@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 
-VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov"}
+VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".flv", ".mpg", ".ogm"}
 
 NOISE_TOKENS = {
     "1080p",
