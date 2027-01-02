@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QRect, QSize, QTimer, Qt
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QFont, QIcon, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent, QFont, QIcon, QImage, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -47,11 +47,12 @@ from app.omdb.client import OmdbClient, apply_omdb_result
 from app.scanner.name_cleaner import is_video_file
 from app.scanner.video_scanner import category_for_path, scan_videos
 from app.tmdb.client import TmdbClient, apply_tmdb_result
-from app.utils.paths import DATA_DIR, POSTERS_DIR, ensure_data_dirs, resource_path
+from app.utils.paths import CACHE_DIR, DATA_DIR, POSTERS_DIR, ensure_data_dirs, resource_path
 from app.utils.folder_metadata import folder_cover, read_folder_description, write_folder_cover, write_folder_description
 from app.utils.player import PLAYER_LABELS, get_available_players, open_media
 from app.utils.macos_quit import allow_system_shutdown
 from app.utils.background import run_in_background
+from app.utils.thumbnails import ThumbnailLoader
 from app.utils.text_search import matches_search, search_words
 from app.utils.safe_files import atomic_write, atomic_copy
 from app.utils.cache_cleanup import unused_images, remove_unused_images
@@ -263,6 +264,15 @@ class MainWindow(QMainWindow):
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.show_library_context_menu)
         self._library_right_press = QElapsedTimer()
+        self._thumbnail_rows: dict[str, list[int]] = {}
+        self._thumbnail_icons: dict[str, QIcon] = {}
+        self.thumbnails = ThumbnailLoader(CACHE_DIR / "thumbnails", self)
+        self.thumbnails.ready.connect(self._show_thumbnail)
+        self._visible_thumbnails_timer = QTimer(self)
+        self._visible_thumbnails_timer.setSingleShot(True)
+        self._visible_thumbnails_timer.setInterval(60)
+        self._visible_thumbnails_timer.timeout.connect(self._prioritize_visible_thumbnails)
+        self.grid.verticalScrollBar().valueChanged.connect(lambda _value: self._visible_thumbnails_timer.start())
         self._library_right_position = QPoint()
         self.grid.viewport().installEventFilter(self)
         self.grid.installEventFilter(self)
@@ -1451,6 +1461,8 @@ class MainWindow(QMainWindow):
             self.current_movie_folder_path = None
         self.entries = self._visible_entries()
         self.grid.clear()
+        self._thumbnail_rows = {}
+        placeholder = placeholder_icon()
         nested_title = self.current_series_title or self._current_movie_folder_title()
         self.back_button.setVisible(nested_title is not None)
         self.library_context_label.setText(nested_title or "Médiathèque")
@@ -1467,12 +1479,17 @@ class MainWindow(QMainWindow):
                 list_item.setSizeHint(QSize(self._header_item_width(), 104))
                 list_item.setData(Qt.UserRole, None)
             else:
-                list_item = QListWidgetItem(self._icon_for_entry(entry), self._label_for_entry(entry))
+                poster = self._poster_for_entry(entry)
+                if poster:
+                    self._thumbnail_rows.setdefault(poster, []).append(index)
+                icon = self._thumbnail_icons.get(poster, placeholder) if poster else placeholder
+                list_item = QListWidgetItem(icon, self._label_for_entry(entry))
                 list_item.setTextAlignment(Qt.AlignCenter)
                 list_item.setData(Qt.UserRole, index)
                 list_item.setSizeHint(self._library_item_size())
             self.grid.addItem(list_item)
         self._refresh_grid_layout()
+        self._request_thumbnails()
         if self.entries:
             first_media_row = next((row for row, entry in enumerate(self.entries) if entry.kind != "header"), 0)
             self.grid.setCurrentRow(first_media_row)
@@ -1548,6 +1565,7 @@ class MainWindow(QMainWindow):
         self.library_zoom = zoom
         self.grid.setIconSize(QSize(round(144 * zoom / 100), round(216 * zoom / 100)))
         self._refresh_grid_layout()
+        self._request_thumbnails()
         current = self.grid.currentItem()
         if current is not None:
             self.grid.scrollToItem(current)
@@ -2044,21 +2062,45 @@ class MainWindow(QMainWindow):
             label += f"\nS{item.season:02d}E{item.episode:02d}"
         return label
 
-    def _icon_for_entry(self, entry: LibraryEntry) -> QIcon:
+    def _poster_for_entry(self, entry: LibraryEntry) -> str | None:
         if entry.kind == "movie_folder":
-            poster_path = entry.folder_poster
-            poster = local_poster_path(poster_path)
+            poster = local_poster_path(entry.folder_poster)
             if poster and poster.exists():
-                return QIcon(str(poster))
-        return self._icon_for_item(entry.items[0])
+                return str(poster)
+        poster = local_poster_path(entry.items[0].poster_path)
+        return str(poster) if poster else None
 
-    def _icon_for_item(self, item: MediaItem) -> QIcon:
-        poster = local_poster_path(item.poster_path)
-        if poster and poster.exists():
-            return QIcon(str(poster))
-        pixmap = QPixmap(144, 216)
-        pixmap.fill(Qt.darkGray)
-        return QIcon(pixmap)
+    def _request_thumbnails(self) -> None:
+        ratio = self.devicePixelRatioF()
+        size = QSize(round(self.grid.iconSize().width() * ratio), round(self.grid.iconSize().height() * ratio))
+        self.thumbnails.request(list(self._thumbnail_rows), size)
+        self._visible_thumbnails_timer.start()
+
+    def _prioritize_visible_thumbnails(self) -> None:
+        area = self.grid.viewport().rect()
+        rows = {row for row in range(self.grid.count())
+                if not self.grid.isRowHidden(row) and self.grid.visualItemRect(self.grid.item(row)).intersects(area)}
+        self.thumbnails.prioritize([path for path, used in self._thumbnail_rows.items() if rows.intersection(used)])
+
+    def _show_thumbnail(self, path: str, _size: QSize, image: QImage) -> None:
+        pixmap = QPixmap.fromImage(image)
+        pixmap.setDevicePixelRatio(self.devicePixelRatioF())
+        icon = QIcon(pixmap)
+        self._thumbnail_icons[path] = icon
+        for row in self._thumbnail_rows.get(path, ()):
+            list_item = self.grid.item(row)
+            if list_item is not None:
+                list_item.setIcon(icon)
+
+    def _detail_pixmap(self, poster: Path) -> QPixmap:
+        image = self.thumbnails.cache.load(str(poster), self.poster_label.size())
+        if image is not None:
+            return QPixmap.fromImage(image)
+        return QPixmap(str(poster))
+
+    def closeEvent(self, event) -> None:
+        self.thumbnails.stop()
+        super().closeEvent(event)
 
     def _set_detail_poster(self, item: MediaItem) -> None:
         poster = local_poster_path(item.poster_path)
@@ -2066,7 +2108,7 @@ class MainWindow(QMainWindow):
             self.poster_label.setText("Aucune affiche")
             self.poster_label.setPixmap(QPixmap())
             return
-        pixmap = QPixmap(str(poster)).scaled(self.poster_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        pixmap = self._detail_pixmap(poster).scaled(self.poster_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self.poster_label.setText("")
         self.poster_label.setPixmap(pixmap)
 
@@ -2074,7 +2116,7 @@ class MainWindow(QMainWindow):
         poster_path = entry.folder_poster
         poster = local_poster_path(poster_path)
         if poster and poster.exists():
-            pixmap = QPixmap(str(poster)).scaled(self.poster_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pixmap = self._detail_pixmap(poster).scaled(self.poster_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.poster_label.setText("")
             self.poster_label.setPixmap(pixmap)
             return
@@ -3495,6 +3537,13 @@ def build_help_html() -> str:
         <li><b>Annuler la dernière harmonisation</b> remet en place tous les fichiers de la dernière comparaison. Le journal des harmonisations (20 dernières) est conservé dans <code>harmonisations.json</code>, dans le dossier de données de Popcornana.</li>
     </ul>
 
+    <h2>Vignettes</h2>
+    <p>
+        Popcornana garde sur l’ordinateur une copie réduite de chaque affiche, pour que la médiathèque défile sans attendre
+        un disque réseau. Ces vignettes sont préparées en arrière-plan à la première ouverture, puis refaites si l’affiche change.
+        Les affiches d’origine ne sont pas modifiées.
+    </p>
+
     <h2>Nettoyage du cache</h2>
     <p>
         Tout en bas des Options, <b>Nettoyer le cache inutilisé</b> indique le nombre d’images inutilisées et l’espace
@@ -3646,6 +3695,12 @@ def search_candidates(entry: LibraryEntry) -> list[str]:
 
 def series_key(title: str) -> str:
     return " ".join(title.casefold().split())
+
+
+def placeholder_icon() -> QIcon:
+    pixmap = QPixmap(144, 216)
+    pixmap.fill(Qt.darkGray)
+    return QIcon(pixmap)
 
 
 def scroll_per_pixel_mode():

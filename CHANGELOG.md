@@ -4,6 +4,10 @@ Toutes les modifications notables de Popcornana sont documentées ici.
 
 Le projet suit une logique de versionnement sémantique: `MAJEUR.MINEUR.CORRECTIF`.
 
+## [1.0.85] - 2027-01-02
+
+- Médiathèque : défilement plus fluide. Une copie réduite de chaque affiche est gardée sur l’ordinateur et préparée en arrière-plan, au lieu de relire l’affiche complète (lent sur un disque réseau). Elle est refaite si l’affiche change.
+
 ## [1.0.84] - 2027-01-02
 
 - Analyse : les vidéos `.flv`, `.mpg` et `.ogm` sont prises en charge.
