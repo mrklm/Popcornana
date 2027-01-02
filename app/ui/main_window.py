@@ -50,6 +50,7 @@ from app.tmdb.client import TmdbClient, apply_tmdb_result
 from app.utils.paths import DATA_DIR, POSTERS_DIR, ensure_data_dirs, resource_path
 from app.utils.folder_metadata import folder_cover, read_folder_description, write_folder_cover, write_folder_description
 from app.utils.player import PLAYER_LABELS, get_available_players, open_media
+from app.utils.macos_quit import allow_system_shutdown
 from app.utils.background import run_in_background
 from app.utils.text_search import matches_search, search_words
 from app.utils.safe_files import atomic_write, atomic_copy
@@ -3861,6 +3862,7 @@ def build_stylesheet(theme: dict[str, str]) -> str:
 def run() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Popcornana")
+    allow_system_shutdown()
     window = MainWindow()
     theme_name = window.repository.get_setting("theme") or DEFAULT_THEME
     startup = StartupDialog(THEMES.get(theme_name, THEMES[DEFAULT_THEME]), window)

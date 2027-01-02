@@ -4,6 +4,10 @@ Toutes les modifications notables de Popcornana sont documentées ici.
 
 Le projet suit une logique de versionnement sémantique: `MAJEUR.MINEUR.CORRECTIF`.
 
+## [1.0.83] - 2027-01-02
+
+- macOS : Popcornana ouverte n’interrompt plus l’extinction, le redémarrage ni la fermeture de session.
+
 ## [1.0.82] - 2027-01-01
 
 - Médiathèque : champ de recherche par titre (Ctrl+F), qui filtre la grille pendant la frappe sans tenir compte des accents, des majuscules ni de la ponctuation.
